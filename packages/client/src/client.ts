@@ -89,13 +89,47 @@ export interface RecordRevisionClient {
   replaceEntityIfRevision(schema: string, id: string, body: Record<string, unknown>, revision: string, options?: RecordRequestOptions): Promise<VersionedEntityResult>
   deleteEntityIfRevision(schema: string, id: string, revision: string, options?: RecordRequestOptions): Promise<void>
 }
+export type CreateReceipt = {
+  id: string
+  state: "pending" | "committed" | "committed_unavailable"
+  expires_at: string
+  recover_until: string
+  entity_id: string | null
+}
+/** An immutable submitted snapshot. Contains application input, never credentials. */
+export type PreparedCreate = Readonly<{ schema: string; receipt: Readonly<CreateReceipt>; fields: Readonly<Record<string, unknown>> }>
+export type CreateCommitResult = { outcome: "created" | "reconciled"; row: EntityRow; revision?: string }
+export class ForgeCreateRecoveryError extends Error {
+  constructor(readonly code: "invalid_request" | "invalid_response" | "context_changed" | "result_unavailable", message: string) {
+    super(message)
+    this.name = "ForgeCreateRecoveryError"
+  }
+}
+export interface CreateRecoveryClient {
+  prepareCreate(schema: string, fields: Record<string, unknown>, options?: RecordRequestOptions): Promise<PreparedCreate>
+  getCreateReceipt(schema: string, intent: string, options?: RecordRequestOptions): Promise<CreateReceipt>
+  commitPreparedCreate(prepared: PreparedCreate, options?: RecordRequestOptions): Promise<CreateCommitResult>
+}
+function validIntent(value: unknown): value is string {
+  return typeof value === "string" && /^createintent_[0-9a-hjkmnp-tv-z]{26}$/.test(value)
+}
+function freezeJson<T>(value: T): T {
+  if (value && typeof value === "object") {
+    for (const child of Object.values(value)) freezeJson(child)
+    Object.freeze(value)
+  }
+  return value
+}
+function createResponseError(): ForgeCreateRecoveryError {
+  return new ForgeCreateRecoveryError("invalid_response", "Invalid create recovery response. Reconcile the same operation before creating a replacement.")
+}
 const RECORD_REVISION_HEADER = "Entity-Revision"
 const EXPECTED_REVISION_HEADER = "If-Entity-Revision"
 function validRevision(value: string | null): value is string {
   return value !== null && /^revision_[0-9a-hjkmnp-tv-z]{26}$/.test(value)
 }
 
-export function createForgeClient(config: ForgeClientConfig): ForgeClient & RecordRevisionClient {
+export function createForgeClient(config: ForgeClientConfig): ForgeClient & RecordRevisionClient & CreateRecoveryClient {
   const base = config.baseUrl ?? ""
 
   function buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -188,7 +222,76 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient & Reco
     return requestResponse(entityPath(schema, id), { ...revisionInit(options), method, body: encoded, headers: { Accept: "application/json", [EXPECTED_REVISION_HEADER]: revision } }, false)
   }
 
+  function pinCreateContext(): () => void {
+    const token = config.getToken(), tenant = config.getActiveTenant?.() ?? null
+    return () => {
+      if (token !== config.getToken() || tenant !== (config.getActiveTenant?.() ?? null)) throw new ForgeCreateRecoveryError("context_changed", "The account context changed. Recover this operation in its original context.")
+    }
+  }
+  function intentPath(schema: string, intent?: string): string {
+    if (typeof schema !== "string" || !schema || schema.length > 240) throw new ForgeCreateRecoveryError("invalid_request", "A schema identity is required.")
+    if (intent !== undefined && !validIntent(intent)) throw new ForgeCreateRecoveryError("invalid_request", "A valid reserved create intent is required.")
+    return `${FORGE_PREFIX}/schemas/${encodeURIComponent(schema)}/create-intents${intent === undefined ? "" : `/${encodeURIComponent(intent)}`}`
+  }
+  async function createJson(response: Response, statuses: number[]): Promise<unknown> {
+    if (!statuses.includes(response.status) || response.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      await response.body?.cancel()
+      throw createResponseError()
+    }
+    try { return await response.json() }
+    catch (error) { if (error instanceof SyntaxError) throw createResponseError(); throw error }
+  }
+  function decodeReceipt(value: unknown, expected?: string): CreateReceipt {
+    if (!value || typeof value !== "object") throw createResponseError()
+    const row = value as Partial<CreateReceipt>
+    if (!validIntent(row.id) || (expected !== undefined && row.id !== expected) || !["pending", "committed", "committed_unavailable"].includes(row.state ?? "") || typeof row.expires_at !== "string" || typeof row.recover_until !== "string" || !Number.isFinite(Date.parse(row.expires_at)) || !Number.isFinite(Date.parse(row.recover_until)) || Date.parse(row.recover_until) <= Date.parse(row.expires_at)) throw createResponseError()
+    if (row.state === "committed" ? !validEntityIdentity(row.entity_id) : row.entity_id !== null) throw createResponseError()
+    return { id: row.id, state: row.state!, expires_at: row.expires_at, recover_until: row.recover_until, entity_id: row.entity_id! }
+  }
+  function validEntityIdentity(value: unknown): value is string {
+    return typeof value === "string" && value.length > 0 && value.length <= 240 && !/[\u0000-\u0020\u007f]/.test(value)
+  }
+  async function getCreateReceipt(schema: string, intent: string, options: RecordRequestOptions = {}): Promise<CreateReceipt> {
+    options.signal?.throwIfAborted()
+    const path = intentPath(schema, intent), assertContext = pinCreateContext()
+    const value = await createJson(await requestResponse(path, revisionInit(options)), [200])
+    options.signal?.throwIfAborted(); assertContext()
+    return decodeReceipt(value, intent)
+  }
+
   return {
+    getCreateReceipt,
+    async prepareCreate(schema, fields, options = {}) {
+      options.signal?.throwIfAborted()
+      const path = intentPath(schema), assertContext = pinCreateContext()
+      if (!fields || typeof fields !== "object" || Array.isArray(fields)) throw new ForgeCreateRecoveryError("invalid_request", "Create fields must be an object.")
+      const body = JSON.stringify(wrap(fields))
+      const snapshot = freezeJson(JSON.parse(body).fields as Record<string, unknown>)
+      const value = await createJson(await requestResponse(path, { ...revisionInit(options), method: "POST", body }, false), [201])
+      options.signal?.throwIfAborted(); assertContext()
+      const receipt = decodeReceipt(value)
+      if (receipt.state !== "pending") throw createResponseError()
+      return Object.freeze({ schema, receipt: Object.freeze(receipt), fields: snapshot })
+    },
+    async commitPreparedCreate(prepared, options = {}) {
+      options.signal?.throwIfAborted()
+      if (!prepared || !prepared.receipt || !validIntent(prepared.receipt.id) || !prepared.fields || typeof prepared.fields !== "object" || Array.isArray(prepared.fields)) throw new ForgeCreateRecoveryError("invalid_request", "An immutable prepared create operation is required.")
+      const { schema } = prepared, intent = prepared.receipt.id
+      const body = JSON.stringify({ fields: prepared.fields }), assertContext = pinCreateContext()
+      const receipt = await getCreateReceipt(schema, intent, options)
+      options.signal?.throwIfAborted(); assertContext()
+      if (receipt.state === "committed_unavailable") throw new ForgeCreateRecoveryError("result_unavailable", "This operation committed a record that is no longer available. It will not be recreated.")
+      const response = await requestResponse(`${FORGE_PREFIX}/schemas/${encodeURIComponent(schema)}/entities`, { ...revisionInit(options), method: "POST", body, headers: { Accept: "application/json", "Create-Intent": intent } }, false)
+      if (response.headers.get("Create-Intent") !== intent) { await response.body?.cancel(); throw createResponseError() }
+      const revision = response.headers.get(RECORD_REVISION_HEADER)
+      if (revision !== null && !validRevision(revision)) { await response.body?.cancel(); throw createResponseError() }
+      const value = await createJson(response, [200, 201])
+      options.signal?.throwIfAborted(); assertContext()
+      if (!value || typeof value !== "object") throw createResponseError()
+      const envelope = value as EntityEnvelope
+      if (!validEntityIdentity(envelope.id) || !envelope.fields || typeof envelope.fields !== "object" || Array.isArray(envelope.fields) || (receipt.entity_id !== null && envelope.id !== receipt.entity_id)) throw createResponseError()
+      return { outcome: response.status === 201 ? "created" : "reconciled", row: { ...flatten(envelope), id: envelope.id }, ...(revision === null ? {} : { revision }) }
+    },
     getVersionedEntity,
     async updateEntityIfRevision(schema, id, body, revision, options = {}) {
       return decodeVersioned(await conditionalResponse(schema, id, revision, "PATCH", body, options), id)
