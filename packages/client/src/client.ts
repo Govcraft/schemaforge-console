@@ -73,7 +73,29 @@ export interface ForgeClient {
   me(): Promise<MeResponse>
 }
 
-export function createForgeClient(config: ForgeClientConfig): ForgeClient {
+export type VersionedEntityResult = { row: EntityRow; revision: string }
+export type RecordRequestOptions = { signal?: AbortSignal }
+export type RecordRevisionErrorCode = "invalid_revision" | "unavailable" | "invalid_response" | "conflict" | "context_changed"
+export class ForgeRecordRevisionError extends Error {
+  constructor(readonly code: RecordRevisionErrorCode, message: string) {
+    super(message)
+    this.name = "ForgeRecordRevisionError"
+  }
+}
+/** Additive facet; existing hosts implementing only ForgeClient remain compatible. */
+export interface RecordRevisionClient {
+  getVersionedEntity(schema: string, id: string, options?: RecordRequestOptions): Promise<VersionedEntityResult>
+  updateEntityIfRevision(schema: string, id: string, body: Record<string, unknown>, revision: string, options?: RecordRequestOptions): Promise<VersionedEntityResult>
+  replaceEntityIfRevision(schema: string, id: string, body: Record<string, unknown>, revision: string, options?: RecordRequestOptions): Promise<VersionedEntityResult>
+  deleteEntityIfRevision(schema: string, id: string, revision: string, options?: RecordRequestOptions): Promise<void>
+}
+const RECORD_REVISION_HEADER = "Entity-Revision"
+const EXPECTED_REVISION_HEADER = "If-Entity-Revision"
+function validRevision(value: string | null): value is string {
+  return value !== null && /^revision_[0-9a-hjkmnp-tv-z]{26}$/.test(value)
+}
+
+export function createForgeClient(config: ForgeClientConfig): ForgeClient & RecordRevisionClient {
   const base = config.baseUrl ?? ""
 
   function buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -89,14 +111,19 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient {
     return fetch(`${base}${path}`, { ...init, headers: buildHeaders(init?.headers as Record<string, string>) })
   }
 
-  async function request<T>(path: string, init?: RequestInit, requireJson = false): Promise<T> {
+  async function requestResponse(path: string, init?: RequestInit, allowRefresh = true): Promise<Response> {
     let res = await send(path, init)
-    if (res.status === 401 && config.onUnauthorized) {
+    if (res.status === 401 && allowRefresh && config.onUnauthorized) {
       const refreshed = await config.onUnauthorized()
       if (refreshed) res = await send(path, init)
     }
     if (res.status === 401) throw new ForgeUnauthorizedError()
     if (!res.ok) throw new ForgeApiError(res.status, await res.text())
+    return res
+  }
+
+  async function request<T>(path: string, init?: RequestInit, requireJson = false): Promise<T> {
+    const res = await requestResponse(path, init)
     if (requireJson && res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
       await res.body?.cancel()
       throw new Error("Expected a presigned file URL response")
@@ -120,7 +147,62 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient {
     return { fields }
   }
 
+  function entityPath(schema: string, id: string): string {
+    return `${FORGE_PREFIX}/schemas/${encodeURIComponent(schema)}/entities/${encodeURIComponent(id)}`
+  }
+  function revisionInit(options: RecordRequestOptions): RequestInit {
+    return { signal: options.signal, cache: "no-store", redirect: "error", headers: { Accept: "application/json" } }
+  }
+  async function decodeVersioned(res: Response, id: string): Promise<VersionedEntityResult> {
+    const revision = res.headers.get(RECORD_REVISION_HEADER)
+    if (revision === null) {
+      await res.body?.cancel()
+      throw new ForgeRecordRevisionError("unavailable", "Record revision support is unavailable. No unconditional fallback is provided.")
+    }
+    if (!validRevision(revision) || res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      await res.body?.cancel()
+      throw new ForgeRecordRevisionError("invalid_response", "Invalid record revision response.")
+    }
+    let value: unknown
+    try { value = await res.json() }
+    catch (error) {
+      if (error instanceof SyntaxError) throw new ForgeRecordRevisionError("invalid_response", "Invalid record revision response.")
+      throw error
+    }
+    if (!value || typeof value !== "object" || !("id" in value) || value.id !== id || !("fields" in value) || !value.fields || typeof value.fields !== "object" || Array.isArray(value.fields)) throw new ForgeRecordRevisionError("invalid_response", "Invalid record revision response.")
+    return { row: { ...flatten(value as EntityEnvelope), id }, revision }
+  }
+  async function getVersionedEntity(schema: string, id: string, options: RecordRequestOptions = {}): Promise<VersionedEntityResult> {
+    options.signal?.throwIfAborted()
+    return decodeVersioned(await requestResponse(entityPath(schema, id), revisionInit(options)), id)
+  }
+  async function conditionalResponse(schema: string, id: string, revision: string, method: "PATCH" | "PUT" | "DELETE", body: Record<string, unknown> | undefined, options: RecordRequestOptions): Promise<Response> {
+    if (!validRevision(revision)) throw new ForgeRecordRevisionError("invalid_revision", "A valid observed record revision is required.")
+    const encoded = body === undefined ? undefined : JSON.stringify(wrap(body))
+    const token = config.getToken(), tenant = config.getActiveTenant?.() ?? null
+    const baseline = await getVersionedEntity(schema, id, options)
+    options.signal?.throwIfAborted()
+    if (token !== config.getToken() || tenant !== (config.getActiveTenant?.() ?? null)) throw new ForgeRecordRevisionError("context_changed", "The account context changed. Reload the record before editing.")
+    if (baseline.revision !== revision) throw new ForgeRecordRevisionError("conflict", "The record changed. Reload it before editing.")
+    // A mutation is never automatically retried, including after a 401.
+    return requestResponse(entityPath(schema, id), { ...revisionInit(options), method, body: encoded, headers: { Accept: "application/json", [EXPECTED_REVISION_HEADER]: revision } }, false)
+  }
+
   return {
+    getVersionedEntity,
+    async updateEntityIfRevision(schema, id, body, revision, options = {}) {
+      return decodeVersioned(await conditionalResponse(schema, id, revision, "PATCH", body, options), id)
+    },
+    async replaceEntityIfRevision(schema, id, body, revision, options = {}) {
+      return decodeVersioned(await conditionalResponse(schema, id, revision, "PUT", body, options), id)
+    },
+    async deleteEntityIfRevision(schema, id, revision, options = {}) {
+      const response = await conditionalResponse(schema, id, revision, "DELETE", undefined, options)
+      if (response.status !== 204) {
+        await response.body?.cancel()
+        throw new ForgeRecordRevisionError("invalid_response", "Unexpected conditional delete response. Reload current state before trying again.")
+      }
+    },
     async listSchemas() {
       const res = await request<ListSchemasResponse>(`${FORGE_PREFIX}/schemas`)
       return res.schemas
