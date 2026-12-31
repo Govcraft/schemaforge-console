@@ -66,6 +66,8 @@ export interface ForgeClient {
   describeSchema(name: string): Promise<SchemaView>
   listEntities(schema: string, params?: ListEntitiesParams): Promise<ListEntitiesResult>
   getEntity(schema: string, id: string): Promise<EntityRow>
+  /** Resolve a presigned file field; the host owns cancellation and URL use. */
+  getPresignedFileUrl(schema: string, id: string, field: string, options?: { signal?: AbortSignal }): Promise<string>
   createEntity(schema: string, body: Record<string, unknown>): Promise<EntityRow>
   updateEntity(schema: string, id: string, body: Record<string, unknown>): Promise<EntityRow>
   deleteEntity(schema: string, id: string): Promise<void>
@@ -91,7 +93,7 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient {
     return fetch(`${base}${path}`, { ...init, headers: buildHeaders(init?.headers as Record<string, string>) })
   }
 
-  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  async function request<T>(path: string, init?: RequestInit, requireJson = false): Promise<T> {
     let res = await send(path, init)
     if (res.status === 401 && config.onUnauthorized) {
       const refreshed = await config.onUnauthorized()
@@ -99,8 +101,16 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient {
     }
     if (res.status === 401) throw new ForgeUnauthorizedError()
     if (!res.ok) throw new ForgeApiError(res.status, await res.text())
+    if (requireJson && res.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
+      await res.body?.cancel()
+      throw new Error("Expected a presigned file URL response")
+    }
     if (res.status === 204) return undefined as T
-    return (await res.json()) as T
+    try { return (await res.json()) as T }
+    catch (error) {
+      if (requireJson && error instanceof SyntaxError) throw new Error("Invalid presigned file URL response")
+      throw error
+    }
   }
 
   function flatten(env: EntityEnvelope): EntityRow {
@@ -150,6 +160,20 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient {
           `${FORGE_PREFIX}/schemas/${encodeURIComponent(schema)}/entities/${encodeURIComponent(id)}`,
         ),
       )
+    },
+    async getPresignedFileUrl(schema, id, field, options = {}) {
+      const value = await request<unknown>(
+        `${FORGE_PREFIX}/schemas/${encodeURIComponent(schema)}/entities/${encodeURIComponent(id)}/fields/${encodeURIComponent(field)}?redirect=false`,
+        { headers: { Accept: "application/json" }, signal: options.signal, redirect: "error", cache: "no-store" },
+        true,
+      )
+      if (!value || typeof value !== "object" || !("url" in value) || typeof value.url !== "string" || value.url.length > 8192 || /[\u0000-\u0020\u007f]/.test(value.url)) {
+        throw new Error("Invalid presigned file URL response")
+      }
+      let url: URL
+      try { url = new URL(value.url) } catch { throw new Error("Invalid presigned file URL response") }
+      if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Invalid presigned file URL response")
+      return url.href
     },
     async createEntity(schema, body) {
       return flatten(

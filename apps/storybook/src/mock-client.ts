@@ -53,6 +53,9 @@ export function createMockClient(): ForgeClient {
     async getEntity() {
       return widgetRows[0]
     },
+    async getPresignedFileUrl() {
+      throw new Error("File links are not configured in this story")
+    },
     async createEntity() {
       return widgetRows[0]
     },
