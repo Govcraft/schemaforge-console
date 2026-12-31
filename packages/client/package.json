@@ -9,7 +9,8 @@
   "files": [
     "dist",
     "FILE-ACCESS.md",
-    "RECORD-REVISIONS.md"
+    "RECORD-REVISIONS.md",
+    "CREATE-RECOVERY.md"
   ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
