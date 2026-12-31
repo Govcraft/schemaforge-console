@@ -8,7 +8,8 @@
   "sideEffects": false,
   "files": [
     "dist",
-    "FILE-ACCESS.md"
+    "FILE-ACCESS.md",
+    "RECORD-REVISIONS.md"
   ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
