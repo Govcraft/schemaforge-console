@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom"
 import { toast } from "sonner"
 import { findKanbanField, listColumns } from "@schemaforge/client"
 import {
+  blockingError,
   ConfirmDialog,
   EntityTable,
   ErrorBlock,
@@ -64,18 +65,22 @@ export function EntityListPage() {
     setOffset(0)
   }, [schema, meta.data])
   const filterableFields = (meta.data?.fields ?? []).filter((f) => f.kind === "text" || f.kind === "enum")
-  const effectiveFilterField = filterField || filterableFields[0]?.name || ""
+  // A schema change can remove the field that was filtered or sorted by.
+  const effectiveFilterField =
+    (filterableFields.find((f) => f.name === filterField) ?? filterableFields[0])?.name ?? ""
   const filters =
     effectiveFilterField && filterValue ? { [`${effectiveFilterField}__contains`]: filterValue } : undefined
-  const sort = sortField ? (sortDir === "desc" ? `-${sortField}` : sortField) : undefined
+  const canSort = !meta.data || meta.data.fields.some((f) => f.name === sortField)
+  const sort = sortField && canSort ? (sortDir === "desc" ? `-${sortField}` : sortField) : undefined
 
   const rows = useEntityList(schema, { limit, offset, sort, filters })
+  const rowsError = blockingError(rows)
   const { remove } = useEntityMutations(schema)
 
   if (!schema) return null
   if (meta.isLoading)
     return <div className="sf-page"><p className="sf-empty">Loading…</p></div>
-  if (meta.error)
+  if (blockingError(meta))
     return (
       <div className="sf-page">
         <ErrorBlock title={`Failed to load ${schema}`} error={meta.error} onRetry={() => meta.refetch()} />
@@ -100,7 +105,7 @@ export function EntityListPage() {
     findKanbanField(allFields)
   const canBoard = dashboard?.layout === "kanban" && Boolean(columnField)
   const activeView: "list" | "board" = canBoard ? (view ?? "board") : "list"
-  const showBoard = activeView === "board" && !rows.error
+  const showBoard = activeView === "board" && !rowsError
 
   const canCreate = rows.data?.permissions?.create ?? false
   const total = rows.data?.count ?? 0
@@ -213,9 +218,9 @@ export function EntityListPage() {
         </select>
       </div>
 
-      {rows.error ? (
+      {rowsError ? (
         <div className="sf-table-wrap">
-          <ErrorBlock title="Failed to load records" error={rows.error} onRetry={() => rows.refetch()} />
+          <ErrorBlock title="Failed to load records" error={rowsError} onRetry={() => rows.refetch()} />
         </div>
       ) : showBoard ? (
         <KanbanBoard

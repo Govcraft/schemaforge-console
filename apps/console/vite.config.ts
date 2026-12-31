@@ -15,7 +15,16 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      "/api/v1": { target: upstream, changeOrigin: true },
+      "/api/v1": {
+        target: upstream,
+        changeOrigin: true,
+        // The proxy keeps event streams of closed pages open, which uses up
+        // the server's limit for each user after a few reloads.
+        configure: (proxy) =>
+          proxy.on("proxyReq", (upstreamRequest, _request, response) => {
+            response.on("close", () => upstreamRequest.destroy())
+          }),
+      },
     },
   },
 })

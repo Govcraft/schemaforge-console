@@ -14,6 +14,7 @@ import {
   getDisplayField,
   toFieldMeta,
 } from "./field-meta"
+import { followSchemaEvents } from "./live"
 import type {
   EntityEnvelope,
   EntityRow,
@@ -71,6 +72,9 @@ export interface ForgeClient {
   updateEntity(schema: string, id: string, body: Record<string, unknown>): Promise<EntityRow>
   deleteEntity(schema: string, id: string): Promise<void>
   me(): Promise<MeResponse>
+  /** Call `onChange` whenever schemas may have changed, until `signal` aborts.
+   *  Resolves early when the server does not offer schema events. */
+  watchSchemas(onChange: () => void, signal: AbortSignal): Promise<void>
 }
 
 export type VersionedEntityResult = { row: EntityRow; revision: string }
@@ -205,7 +209,9 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient & Reco
     },
     async listSchemas() {
       const res = await request<ListSchemasResponse>(`${FORGE_PREFIX}/schemas`)
-      return res.schemas
+      // The server's order is arbitrary, so without this, menus would reshuffle
+      // on every refetch.
+      return res.schemas.sort((a, b) => a.name.localeCompare(b.name))
     },
     async describeSchema(name) {
       const schema = await request<SchemaResponse>(
@@ -275,6 +281,9 @@ export function createForgeClient(config: ForgeClientConfig): ForgeClient & Reco
     },
     async me() {
       return request<MeResponse>(`${FORGE_PREFIX}/auth/me`)
+    },
+    watchSchemas(onChange, signal) {
+      return followSchemaEvents((s) => send(`${FORGE_PREFIX}/schemas/events`, { signal: s }), onChange, signal)
     },
   }
 }
