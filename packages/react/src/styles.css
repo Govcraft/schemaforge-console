@@ -441,6 +441,12 @@
   flex-direction: column;
   gap: var(--sf-space-1);
 }
+.sf-form-field > input[type="checkbox"] {
+  align-self: flex-start;
+  width: 24px;
+  height: 24px;
+  margin: var(--sf-space-1) 0;
+}
 .sf-form-field .sf-input,
 .sf-form-field .sf-select,
 .sf-form-field .sf-textarea {
@@ -614,6 +620,7 @@
    Table scroll container (pairs with EntityTable)
    ===================================================================== */
 .sf-table-wrap {
+  position: relative; /* keeps screen-reader-only text inside the scroll area */
   overflow: auto;
   border: var(--sf-border-width) solid var(--sf-color-border);
   border-radius: var(--sf-radius-sm);
@@ -892,6 +899,7 @@
 /* The board scrolls horizontally; each column is a fixed-width lane that
    scrolls its cards vertically, so a busy column never stretches the page. */
 .sf-kanban {
+  position: relative; /* keeps screen-reader-only text inside the scroll area */
   display: flex;
   gap: var(--sf-space-3);
   align-items: flex-start;

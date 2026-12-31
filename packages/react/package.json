@@ -5,8 +5,13 @@
   "license": "(MIT OR Apache-2.0)",
   "author": "Roland Rodriguez <roland@govcraft.ai>",
   "type": "module",
-  "sideEffects": ["**/*.css"],
-  "files": ["dist", "src/styles.css"],
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "files": [
+    "dist",
+    "src/styles.css"
+  ],
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -21,7 +26,8 @@
   "scripts": {
     "build": "tsup",
     "dev": "tsup --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@schemaforge/client": "workspace:*"
@@ -33,12 +39,17 @@
   },
   "devDependencies": {
     "@tanstack/react-query": "^5.59.0",
+    "@testing-library/dom": "^10.4.0",
+    "@testing-library/react": "^16.3.3",
+    "@testing-library/user-event": "^14.6.1",
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
+    "jsdom": "^26.1.0",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
     "tsup": "^8.3.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "vitest": "^3.2.7"
   },
   "publishConfig": {
     "access": "public"

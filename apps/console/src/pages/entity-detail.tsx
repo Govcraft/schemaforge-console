@@ -1,5 +1,5 @@
 import { Link, useNavigate, useParams } from "react-router-dom"
-import { EntityParentChild, SpecSheet, useEntity, useEntityMutations, useSchema } from "@schemaforge/react"
+import { blockingError, EntityParentChild, SpecSheet, useEntity, useEntityMutations, useSchema } from "@schemaforge/react"
 import { ChildCollections } from "./child-sections"
 
 // Detail view: the parent's fields plus every child collection that references
@@ -14,7 +14,7 @@ export function EntityDetailPage() {
   if (!schema || !id) return null
   if (meta.isLoading || entity.isLoading)
     return <div className="sf-page"><p className="sf-empty">Loading…</p></div>
-  if (meta.error || entity.error || !entity.data)
+  if (blockingError(meta) || blockingError(entity) || !entity.data)
     return <div className="sf-page"><p className="sf-error">Record not found.</p></div>
 
   const data = entity.data

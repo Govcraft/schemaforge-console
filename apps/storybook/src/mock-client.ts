@@ -65,6 +65,9 @@ export function createMockClient(): ForgeClient {
     async deleteEntity() {
       /* no-op */
     },
+    async watchSchemas() {
+      /* the stories' schemas never change */
+    },
     async me(): Promise<MeResponse> {
       return {
         user_id: "user_demo",
