@@ -1,14 +1,15 @@
 import { Link } from "react-router-dom"
 import { isSystemSchema } from "@schemaforge/client"
-import { useSchemas } from "@schemaforge/react"
+import { blockingError, useSchemas } from "@schemaforge/react"
 
 // Schema catalog — every schema the signed-in operator can read, fetched from
-// /schemas at runtime. No codegen: add a schema to the backend, refresh, done.
+// /schemas at runtime. No codegen: a schema added to the backend appears here by itself.
 export function HomePage() {
-  const { data: schemas, isLoading, error } = useSchemas()
+  const query = useSchemas()
+  const { data: schemas, isLoading } = query
 
   if (isLoading) return <div className="sf-page"><p className="sf-empty">Loading schemas…</p></div>
-  if (error)
+  if (blockingError(query))
     return (
       <div className="sf-page">
         <p className="sf-error">Failed to load schemas. <Link to="/login">Sign in</Link>?</p>

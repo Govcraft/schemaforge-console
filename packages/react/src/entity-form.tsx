@@ -1,7 +1,12 @@
 // @schemaforge/react — EntityForm: create/edit organism.
 //
-// Owns its field-value state (seeded from initialValues; re-seeds when async
-// prefill arrives). Backs both "new" (empty initial) and "edit" (prefilled).
+// Owns what the user typed, on top of initialValues. Backs both "new" (empty
+// initial) and "edit" (prefilled).
+//
+// DECISION (unsaved input survives updates): `fields` and `initialValues` may
+// change while the form is open, because the schema or the record changed. Only
+// untouched fields take new values. An edit is dropped only when its field can
+// no longer hold it. To edit another record, remount with a different `key`.
 //
 // DECISION (access gating in the organism): read-denied fields are omitted;
 // readable-but-write-denied fields render read-only (so the operator sees the
@@ -13,7 +18,7 @@
 // datetime normalizes to ISO-8601. Numbers/booleans/relations already arrive
 // typed from FieldRenderer.
 
-import { type FormEvent, useEffect, useId, useState } from "react"
+import { type FormEvent, useId, useState } from "react"
 import {
   canReadField,
   canWriteField,
@@ -70,6 +75,15 @@ function coerceForSubmit(fields: FieldMeta[], values: Record<string, unknown>): 
   return out
 }
 
+/** What the user entered, and the kind of field they entered it in. */
+type Edit = { value: unknown; kind: FieldMeta["kind"] }
+
+function stillFits(edit: Edit, field: FieldMeta): boolean {
+  if (edit.kind !== field.kind) return false
+  if (field.kind !== "enum" || !edit.value) return true
+  return (field.enumVariants ?? []).includes(edit.value as string)
+}
+
 export function EntityForm({
   fields,
   initialValues,
@@ -83,14 +97,15 @@ export function EntityForm({
   const roles = useForgeRoles()
   const formId = useId()
   const readable = fields.filter((f) => canReadField(f, roles))
-  const [values, setValues] = useState<Record<string, unknown>>(initialValues ?? {})
+  const [edits, setEdits] = useState<Record<string, Edit>>({})
+  const values: Record<string, unknown> = { ...initialValues }
+  for (const f of fields) {
+    const edit = edits[f.name]
+    if (edit && stillFits(edit, f)) values[f.name] = edit.value
+  }
 
-  useEffect(() => {
-    setValues(initialValues ?? {})
-  }, [initialValues])
-
-  function setField(name: string, next: unknown) {
-    setValues((prev) => ({ ...prev, [name]: next }))
+  function setField(field: FieldMeta, value: unknown) {
+    setEdits((prev) => ({ ...prev, [field.name]: { value, kind: field.kind } }))
   }
 
   function handleSubmit(e: FormEvent) {
@@ -115,7 +130,7 @@ export function EntityForm({
                 id={id}
                 field={f}
                 value={values[f.name]}
-                onChange={writable ? (next) => setField(f.name, next) : undefined}
+                onChange={writable ? (next) => setField(f, next) : undefined}
                 readOnly={!writable}
               />
               {!writable ? <span className="sf-muted sf-mono"> (read-only)</span> : null}

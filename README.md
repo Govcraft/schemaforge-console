@@ -27,6 +27,7 @@ pnpm build:packages        # build @schemaforge/client + @schemaforge/react
 pnpm dev                   # run the console against a local schemaforge serve
 pnpm storybook             # run the component showcase
 pnpm typecheck             # typecheck the whole workspace
+pnpm test                  # run the package tests
 ```
 
 Point the console at a backend with `VITE_FORGE_UPSTREAM` (defaults to `http://localhost:3000`).

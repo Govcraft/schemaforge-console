@@ -26,7 +26,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { isSystemSchema } from "@schemaforge/client"
-import { StatusBadge, useSchemas } from "@schemaforge/react"
+import { toast } from "sonner"
+import { StatusBadge, useLiveSchemas, useSchemas } from "@schemaforge/react"
 import { client, session } from "./forge"
 
 const PLATFORM_ADMIN_ROLE = "platform_admin"
@@ -272,19 +273,54 @@ function Topbar({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () => v
         {theme === "dark" ? <Sun size={14} aria-hidden="true" /> : <Moon size={14} aria-hidden="true" />}
       </button>
 
-      <button type="button" className="sf-topbar-user" onClick={signOut} aria-label={`Sign out ${who}`}>
+      <button type="button" className="sf-topbar-user" onClick={signOut}>
         <span className="sf-avatar" aria-hidden="true">
           {who.slice(0, 2).toUpperCase()}
         </span>
-        <span aria-hidden="true">{who}</span>
-        <span className="sf-sr-only">— sign out</span>
+        <span>{who}</span>
+        <span className="sf-sr-only">, sign out</span>
       </button>
     </header>
   )
 }
 
+// ---- Live schema updates --------------------------------------------------
+function announceChange(summary: string[]) {
+  // sonner announces politely, so this does not interrupt a screen reader.
+  toast(summary.length === 1 ? summary[0] : "The app was updated", {
+    id: "schema-change",
+    description: summary.length === 1 ? undefined : summary.join(". "),
+  })
+}
+
+/** When the focused control disappears with its field, the browser drops focus
+ *  to the top of the document. Move it to the page content instead. */
+function useFocusRecovery() {
+  useEffect(() => {
+    let focused: Element | null = document.activeElement
+    const remember = (event: FocusEvent) => {
+      focused = event.target as Element
+    }
+    const observer = new MutationObserver(() => {
+      if (!focused || focused.isConnected) return
+      focused = null
+      // A page change or dialog may have placed focus itself.
+      if (document.activeElement && document.activeElement !== document.body) return
+      document.getElementById("sf-main")?.focus({ preventScroll: true })
+    })
+    document.addEventListener("focusin", remember)
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => {
+      document.removeEventListener("focusin", remember)
+      observer.disconnect()
+    }
+  }, [])
+}
+
 // ---- Shell ---------------------------------------------------------------
 export function AppShell({ children }: { children: ReactNode }) {
+  useLiveSchemas(announceChange)
+  useFocusRecovery()
   const [theme, toggleTheme] = useTheme()
   return (
     <div className="sf-shell">
